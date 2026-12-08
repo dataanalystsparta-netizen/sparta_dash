@@ -10,7 +10,7 @@ Preserves editable projection weights, agent/month filters, KPI logic, hybrid so
 - CRM Provisioning Status is reported separately as Completed, Pending, and Cancelled; provisioning cancellations do not enter Committed/Live.
 - CRM Connectivity: Committed counts in both Provisioning Completed and Committed Rem.; legacy rows remain unclassified for Provisioning.
 - Executive KPI cards use a compact two-row, multi-column layout.
-- Monthly KPI Breakdown sits beside the KPI cards, with Concise, Full KPI and Sunburst views selectable in one panel.
+- Executive KPI cards sit above the full-width Monthly KPI Breakdown, with Concise, Full KPI and Sunburst views selectable in one panel.
 - Monthly KPI and Performance Breakdown each default to a concise Applications / Pending / Cancelled / Live / Awaiting downstream view, with a radio switch to the original detailed table.
 - Hybrid record keys are filled per row, so legacy Sparta / Sparta2 records still reconcile when CRM rows already contain _RecordKey.
 - Concise outcome tables use mutually exclusive application-level outcomes for both sources; Welcome Done with no later-stage status is shown separately as Awaiting downstream.
@@ -341,6 +341,31 @@ hr { border-color: #dce5f0 !important; opacity: 0.9; }
     .sparta-hero-bottom { align-items: flex-start; }
     .sparta-brand-mark { width: 42px; height: 42px; flex-basis: 42px; }
 }
+
+/* Additional premium polish for the refreshed executive layout */
+.sparta-section-heading { margin:1.15rem 0 .72rem; padding-bottom:.48rem; border-bottom:1px solid #e5ebf3; }
+.sparta-section-eyebrow { color:#0d9488; letter-spacing:.17em; }
+.sparta-section-title { font-size:clamp(1.12rem,1.55vw,1.42rem); }
+.sparta-kpi-group { min-height:100%; margin:.18rem 0 .42rem; padding:.62rem .66rem .68rem; border-color:#d8e2ee; background:linear-gradient(155deg,#ffffff 0%,#f9fbfe 100%); box-shadow:0 7px 20px rgba(15,23,42,.045); }
+.sparta-kpi-group-head { min-height:31px; margin-bottom:.48rem; }
+.sparta-kpi-grid { gap:.38rem; }
+.sparta-kpi-tile { min-height:62px; padding:.47rem .52rem .42rem; border-color:#e2eaf3; border-radius:9px; }
+.sparta-kpi-label { font-size:.58rem; letter-spacing:.035em; }
+.sparta-kpi-value { font-size:clamp(1.02rem,1.22vw,1.22rem); }
+.sparta-layout-divider { height:1px; margin:1.05rem 0 .4rem; background:linear-gradient(90deg,transparent,#dbe5f0 10%,#dbe5f0 90%,transparent); }
+[data-testid="stVerticalBlockBorderWrapper"] { border-color:#d9e3ef !important; box-shadow:0 8px 24px rgba(15,23,42,.045) !important; }
+[data-testid="stRadio"] [role="radiogroup"] label { transition:background .14s ease,border-color .14s ease,box-shadow .14s ease; }
+[data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) { border-color:#55b8ad; background:linear-gradient(180deg,#effdfa,#e7f8f5); box-shadow:0 2px 7px rgba(15,159,145,.08); }
+[data-testid="stSidebar"] { box-shadow:5px 0 22px rgba(15,23,42,.025); }
+.stButton button, [data-testid="stDownloadButton"] button { border-radius:11px; }
+@media (max-width:1250px) {
+  .sparta-kpi-grid,.sparta-kpi-grid.grid-3,.sparta-kpi-grid.grid-5 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:780px) {
+  .sparta-section-heading { margin-top:.85rem; }
+  .sparta-kpi-group { padding:.48rem; }
+}
+
 </style>
 """,
     unsafe_allow_html=True,
@@ -1897,27 +1922,7 @@ def assign_periods(df: pd.DataFrame, date_col: str = "Sale Date Clean", default_
 master_raw_df = assign_periods(master_raw_df)
 sparta2_df = assign_periods(sparta2_df)
 
-source_status_text = (
-    f"Source boundary: Excel / legacy through 16 Sep 2026 · "
-    f"{source_status['legacy_app_rows']:,} application rows | "
-    f"CRM from 17 Sep 2026 · {source_status['crm_app_rows']:,} application rows"
-)
-st.caption(source_status_text)
-
-portal_reconciliation_info = master_raw_df.attrs.get("portal_reconciliation", {})
-if portal_reconciliation_info:
-    unmatched_live = int(portal_reconciliation_info.get("portal_live_unmatched_application_keys", 0))
-    duplicate_live_excess = int(portal_reconciliation_info.get("portal_live_duplicate_excess", 0))
-    fallback_remaps = int(portal_reconciliation_info.get("legacy_unique_phone_fallback_remaps", 0))
-    if unmatched_live or duplicate_live_excess:
-        st.warning(
-            "Portal / application reconciliation needs attention: "
-            f"{unmatched_live:,} Live portal records have no unambiguous application match; "
-            f"{duplicate_live_excess:,} additional Live portal rows share duplicate Sale Date + phone keys. "
-            f"Unique-phone legacy fallback matches applied: {fallback_remaps:,}. "
-            "The concise outcome view counts each application once, so these portal-only/duplicate rows "
-            "cannot safely be added as separate Live applications. See the app logs for the detailed audit."
-        )
+# Source-boundary and portal-reconciliation diagnostics remain in app logs.
 
 if attendance_df.empty:
     st.warning(
@@ -2773,11 +2778,16 @@ def render_compact_performance_table_html(
     legacy_portal_df: pd.DataFrame | None = None,
     legacy_portal_entity_column: str = "",
 ) -> tuple[str, int]:
-    """Build a concise outcome table with source-specific CRM / legacy rules."""
-    if source_df is None or source_df.empty or entity_column not in source_df.columns:
-        return "<div class='compact-outcome-empty'>No application records available.</div>", 160
+    """Render staff outcomes with Agent -> Month -> Day -> status detail drill-down.
 
-    source = source_df.copy()
+    Counts use the same existing application-level outcome classifier as the
+    previous Concise performance view. This function only changes presentation
+    and adds date-level navigation; it does not alter KPI or status rules.
+    """
+    if source_df is None or source_df.empty or entity_column not in source_df.columns:
+        return "<div class='perf-empty'>No application records available.</div>", 180
+
+    source = source_df.copy().reset_index(drop=True)
     entity_labels = (
         source[entity_column].fillna("").astype(str).str.strip()
         .replace("", "Unassigned").to_numpy()
@@ -2786,9 +2796,19 @@ def render_compact_performance_table_html(
     classified["_EntityLabel"] = entity_labels
     classified["_EntityKey"] = [normalize_person_key(v) for v in entity_labels]
 
-    # Sales Executive Full KPI uses the raw Sparta2 portal source for its Live
-    # total. Reconcile only the legacy portion of this concise table to that
-    # same portal count; CRM remains exactly the sunburst classifier result.
+    # Add stable Sale Date month/day keys for the nested performance view.
+    if "Sale Date Clean" in source.columns:
+        dates = pd.to_datetime(source["Sale Date Clean"], errors="coerce")
+    else:
+        dates = pd.Series(pd.NaT, index=source.index, dtype="datetime64[ns]")
+    dates = dates.reset_index(drop=True)
+    classified["_PerfMonthKey"] = (dates.dt.year * 100 + dates.dt.month).fillna(0).astype(int)
+    classified["_PerfMonthLabel"] = dates.dt.strftime("%B %Y").fillna("Unknown date")
+    classified["_PerfDayKey"] = dates.dt.strftime("%Y%m%d").fillna("")
+    classified["_PerfDayLabel"] = dates.dt.strftime("%d %b %Y").fillna("")
+
+    # Preserve the existing legacy portal diagnostic attachment. It remains
+    # non-authoritative for the exclusive outcome counts shown in this table.
     if (
         legacy_portal_df is not None
         and legacy_portal_entity_column
@@ -2816,56 +2836,336 @@ def render_compact_performance_table_html(
             seen_keys.add(key)
     visible = classified[classified["_EntityKey"].isin(seen_keys)].copy()
 
+    outcomes_order = ["Pending", "Cancelled", "Live", "Awaiting downstream"]
+    outcome_classes = {
+        "Pending": "pending",
+        "Cancelled": "cancelled",
+        "Live": "live",
+        "Awaiting downstream": "awaiting",
+    }
+    source_labels = {
+        "crm": ("CRM", "crm"),
+        "excel / legacy": ("Legacy Excel", "legacy"),
+        "excel/legacy": ("Legacy Excel", "legacy"),
+        "legacy": ("Legacy Excel", "legacy"),
+        "excel": ("Legacy Excel", "legacy"),
+    }
+
     def render_cells(group: pd.DataFrame) -> str:
-        values = get_sunburst_outcome_counts(group)
-        tooltips = build_sunburst_category_tooltips(group)
+        counts = get_sunburst_outcome_counts(group)
+        total = int(counts.get("Applications", 0) or 0)
         cells = [
-            f'<td class="compact-number" data-sort="{values["Applications"]}" title="{_compact_tooltip_attribute(tooltips["Applications"])}">{values["Applications"]:,}</td>'
+            f'<td class="perf-num perf-apps" data-sort="{total}">{total:,}</td>'
         ]
-        application_count = int(values["Applications"])
-        for outcome_name in ["Pending", "Cancelled", "Live", "Awaiting downstream"]:
-            tip = tooltips[outcome_name]
-            value = int(values[outcome_name])
-            share = value / application_count * 100 if application_count else 0.0
-            display_value = f"{value:,} ({share:.1f}%)" if value else "-"
+        for outcome in outcomes_order:
+            value = int(counts.get(outcome, 0) or 0)
+            share = (value / total * 100.0) if total else 0.0
+            display = f"{value:,} <small>({share:.1f}%)</small>" if value else "-"
             cells.append(
-                f'<td class="compact-number" data-sort="{value}" title="{_compact_tooltip_attribute(tip)}">{display_value}</td>'
+                f'<td class="perf-num perf-outcome-{outcome_classes[outcome]}" data-sort="{value}">{display}</td>'
             )
         return "".join(cells)
 
+    def render_detail_panel(group: pd.DataFrame) -> str:
+        """Render outcome/category/source/status cards with transparent shares."""
+        if group is None or group.empty:
+            return '<div class="perf-detail-empty">No category or status details available.</div>'
+        values = get_sunburst_outcome_counts(group)
+        outcome_cards = []
+        required = {"Outcome", "Bucket", "Source", "Stage", "Status"}
+        if not required.issubset(group.columns):
+            return '<div class="perf-detail-empty">Status detail is unavailable for this group.</div>'
+
+        for outcome in outcomes_order:
+            outcome_total = int(values.get(outcome, 0) or 0)
+            if outcome_total <= 0:
+                continue
+            outcome_group = group[group["Outcome"].astype(str).eq(outcome)].copy()
+            category_groups = (
+                outcome_group.groupby(["Bucket", "Source", "Stage"], dropna=False)
+                .size().rename("Count").reset_index()
+            )
+            category_cards = []
+            for item in category_groups.itertuples(index=False):
+                bucket = str(item.Bucket).strip() or "Other"
+                source_raw = str(item.Source).strip() or "Unknown"
+                source_label, source_class = source_labels.get(
+                    source_raw.lower(), (source_raw, "other")
+                )
+                stage = str(item.Stage).strip()
+                category_count = int(item.Count)
+                category_share = category_count / outcome_total * 100 if outcome_total else 0.0
+                category_mask = (
+                    outcome_group["Bucket"].astype(str).eq(bucket)
+                    & outcome_group["Source"].astype(str).eq(source_raw)
+                    & outcome_group["Stage"].astype(str).eq(stage)
+                )
+                category_group = outcome_group.loc[category_mask]
+                statuses = (
+                    category_group["Status"].fillna("(blank)").astype(str)
+                    .replace("", "(blank)").value_counts()
+                )
+                status_rows = []
+                for status, status_count_raw in statuses.items():
+                    status_count = int(status_count_raw)
+                    status_share = status_count / category_count * 100 if category_count else 0.0
+                    status_rows.append(
+                        '<div class="perf-status-row">'
+                        f'<span class="perf-status-name">{escape(str(status))}</span>'
+                        f'<span class="perf-status-value"><strong>{status_count:,}</strong>'
+                        f'<small>{status_share:.1f}%</small></span>'
+                        '</div>'
+                    )
+
+                category_hint = stage if bucket in {"Confirmation", "Onboarding"} else ""
+                hint_html = (
+                    f'<span class="perf-category-hint">{escape(category_hint)}</span>'
+                    if category_hint else ""
+                )
+                category_cards.append(
+                    '<div class="perf-category-card">'
+                    '<div class="perf-category-head">'
+                    '<div class="perf-category-name">'
+                    f'<span>{escape(bucket)}</span>{hint_html}'
+                    '</div>'
+                    f'<div class="perf-category-count"><strong>{category_count:,}</strong>'
+                    f'<small>{category_share:.1f}%</small></div>'
+                    '</div>'
+                    f'<div class="perf-category-source {source_class}">{escape(source_label)}</div>'
+                    f'<div class="perf-status-list">{"".join(status_rows)}</div>'
+                    '</div>'
+                )
+
+            outcome_cards.append(
+                f'<section class="perf-outcome-card {outcome_classes[outcome]}">'
+                '<div class="perf-outcome-head">'
+                f'<span>{escape(outcome)}</span><strong>{outcome_total:,}</strong>'
+                '</div>'
+                '<div class="perf-outcome-note">Category % = share of outcome · Status % = share of category</div>'
+                f'<div class="perf-category-grid">{"".join(category_cards)}</div>'
+                '</section>'
+            )
+
+        return (
+            '<div class="perf-detail-panel">'
+            f'<div class="perf-detail-grid">{"".join(outcome_cards)}</div>'
+            '</div>'
+        )
+
+    def make_details_row(detail_id: str, group: pd.DataFrame, parent_agent: str = "", parent_month: str = "") -> str:
+        attrs = f' data-parent-agent="{escape(parent_agent)}"' if parent_agent else ""
+        if parent_month:
+            attrs += f' data-parent-month="{escape(parent_month)}"'
+        return (
+            f'<tr id="{escape(detail_id)}" class="perf-breakdown-row"{attrs}>'
+            f'<td colspan="6">{render_detail_panel(group)}</td></tr>'
+        )
+
     html = f"""
     <style>
-      .compact-outcome-wrap {{ width:100%; overflow:auto; border:1px solid #dbe5f0; border-radius:14px; box-shadow:0 8px 24px rgba(15,23,42,.05); background:#fff; }}
-      table.compact-outcome-table {{ width:100%; border-collapse:collapse; font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif; font-size:.9rem; color:#1e293b; font-variant-numeric:tabular-nums; }}
-      table.compact-outcome-table th {{ padding:13px 16px; text-align:center; font-size:.75rem; font-weight:850; letter-spacing:.045em; text-transform:uppercase; border-bottom:1px solid #dce5f0; white-space:nowrap; }}
-      table.compact-outcome-table th:first-child, table.compact-outcome-table td:first-child {{ text-align:left; }}
-      table.compact-outcome-table th:first-child {{ background:#f1f5f9; color:#334155; }}
-      table.compact-outcome-table th:nth-child(2) {{ background:#eff6ff; color:#1e40af; }}
-      table.compact-outcome-table th:nth-child(3) {{ background:#fff7d6; color:#8a6500; }}
-      table.compact-outcome-table th:nth-child(4) {{ background:#fee2e2; color:#b91c1c; }}
-      table.compact-outcome-table th:nth-child(5) {{ background:#dcfce7; color:#166534; }}
-      table.compact-outcome-table th:nth-child(6) {{ background:#e2e8f0; color:#334155; }}
-      table.compact-outcome-table td {{ padding:12px 16px; text-align:center; border-bottom:1px solid #edf1f7; }}
-      table.compact-outcome-table td:first-child {{ font-weight:700; color:#172942; }}
-      table.compact-outcome-table td[title] {{ cursor:help; text-decoration:underline dotted #94a3b8; text-underline-offset:3px; }}
-      table.compact-outcome-table tbody tr:hover td {{ background:#f8fafc; }}
-      table.compact-outcome-table tr.compact-total td {{ font-weight:850; background:#f1f5f9; border-top:2px solid #cbd5e1; }}
-      .compact-outcome-empty {{ padding:1rem; color:#64748b; }}
+      html, body {{ margin:0; padding:0; height:100%; overflow:hidden; background:#fff; }}
+      .perf-table-wrap {{ width:100%; height:100%; max-height:100%; box-sizing:border-box; overflow:auto; border:1px solid #dce5f0; border-radius:15px; background:#fff; box-shadow:0 8px 25px rgba(15,23,42,.055); scrollbar-width:thin; scrollbar-color:#cbd5e1 #f8fafc; }}
+      table.perf-table {{ width:100%; border-collapse:separate; border-spacing:0; font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif; font-size:.86rem; color:#25364d; font-variant-numeric:tabular-nums; }}
+      table.perf-table th {{ position:sticky; top:0; z-index:3; padding:13px 15px; text-align:center; background:#f5f8fc; color:#53647b; border-bottom:1px solid #dce5f0; font-size:.69rem; font-weight:850; letter-spacing:.065em; text-transform:uppercase; white-space:nowrap; }}
+      table.perf-table th:first-child, table.perf-table td:first-child {{ text-align:left; }}
+      table.perf-table th:first-child {{ background:#eef3f9; color:#334155; }}
+      table.perf-table th:nth-child(2) {{ background:#eff6ff; color:#1e40af; }}
+      table.perf-table th:nth-child(3) {{ background:#fff7df; color:#946200; }}
+      table.perf-table th:nth-child(4) {{ background:#fff0f0; color:#b42318; }}
+      table.perf-table th:nth-child(5) {{ background:#ecfdf3; color:#167044; }}
+      table.perf-table th:nth-child(6) {{ background:#f1f5f9; color:#475569; }}
+      table.perf-table td {{ padding:11px 14px; text-align:center; border-bottom:1px solid #edf1f6; background:#fff; }}
+      table.perf-table td:first-child {{ color:#20324a; font-weight:720; white-space:nowrap; }}
+      table.perf-table tbody tr.perf-agent-row:hover td {{ background:#f7fafc; }}
+      .perf-num {{ font-weight:680; }}
+      .perf-num small {{ display:block; margin-top:2px; color:#64748b; font-size:.68rem; font-weight:650; }}
+      .perf-outcome-pending {{ background:#fff8e7 !important; }}
+      .perf-outcome-cancelled {{ background:#fff1f1 !important; }}
+      .perf-outcome-live {{ background:#effaf3 !important; }}
+      .perf-outcome-awaiting {{ background:#f3f6f9 !important; }}
+      .perf-agent-toggle,.perf-month-toggle {{ width:23px;height:23px;margin-right:7px;border:1px solid #d5deea;border-radius:7px;background:#fff;color:#34465e;font-size:14px;font-weight:850;line-height:19px;cursor:pointer;vertical-align:middle; }}
+      .perf-agent-toggle:hover,.perf-month-toggle:hover {{ border-color:#83c8c0;background:#effdfa;color:#087f75; }}
+      .perf-detail-toggle {{ margin:0 8px 0 0;padding:4px 8px;border:1px solid #dbe3ed;border-radius:7px;background:#fff;color:#5a6b80;font-size:10px;font-weight:800;cursor:pointer;vertical-align:middle; }}
+      .perf-detail-toggle:hover {{ border-color:#8dcfc7;background:#f0fdfa;color:#087f75; }}
+      .perf-month-row,.perf-day-row,.perf-breakdown-row {{ display:none; }}
+      .perf-month-row.shown,.perf-day-row.shown,.perf-breakdown-row.shown {{ display:table-row; }}
+      table.perf-table tr.perf-month-row td {{ background:#f7f9fc; color:#45576f; font-size:.82rem; }}
+      table.perf-table tr.perf-month-row td:first-child {{ padding-left:35px; font-weight:740; }}
+      table.perf-table tr.perf-day-row td {{ background:#fbfcfe; color:#5d6e83; font-size:.79rem; }}
+      table.perf-table tr.perf-day-row td:first-child {{ padding-left:70px; font-weight:620; }}
+      .perf-indent {{ display:inline-block;width:8px;height:14px;margin:0 7px 0 2px;border-left:2px solid #d5deea;vertical-align:-2px; }}
+      table.perf-table tr.perf-breakdown-row > td {{ padding:12px 15px 16px 35px;text-align:left;white-space:normal;background:#f6f8fb;border-bottom:1px solid #dce5f0; }}
+      table.perf-table tr.perf-total td {{ background:#edf2f8;font-weight:850;border-top:2px solid #cbd5e1; }}
+      .perf-detail-panel {{ padding:2px 0; }}
+      .perf-detail-grid {{ display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;align-items:start; }}
+      .perf-outcome-card {{ min-width:0;overflow:hidden;border:1px solid #e1e8f0;border-radius:11px;background:#fff;box-shadow:0 2px 8px rgba(15,23,42,.035); }}
+      .perf-outcome-head {{ display:flex;align-items:center;justify-content:space-between;padding:9px 11px;font-size:11px;font-weight:850;border-bottom:1px solid #e9eef4; }}
+      .perf-outcome-card.pending .perf-outcome-head {{ background:#fff8e7;color:#946200; }}
+      .perf-outcome-card.cancelled .perf-outcome-head {{ background:#fff1f1;color:#b42318; }}
+      .perf-outcome-card.live .perf-outcome-head {{ background:#effaf3;color:#167044; }}
+      .perf-outcome-card.awaiting .perf-outcome-head {{ background:#f3f6f9;color:#53647b; }}
+      .perf-outcome-head strong {{ font-size:13px;font-variant-numeric:tabular-nums; }}
+      .perf-outcome-note {{ padding:5px 10px;color:#8491a3;font-size:9px;border-bottom:1px solid #edf1f5; }}
+      .perf-category-grid {{ display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;padding:8px; }}
+      .perf-category-card {{ min-width:0;border:1px solid #e8edf3;border-radius:8px;background:#fff;overflow:hidden; }}
+      .perf-category-head {{ display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 9px 5px; }}
+      .perf-category-name {{ min-width:0;display:flex;flex-direction:column;color:#2e4057;font-size:10px;font-weight:850;line-height:1.3;overflow-wrap:anywhere; }}
+      .perf-category-hint {{ margin-top:1px;color:#94a3b8;font-size:9px;font-weight:600; }}
+      .perf-category-count {{ display:flex;align-items:baseline;gap:6px;white-space:nowrap;color:#334155;font-size:10px;font-variant-numeric:tabular-nums; }}
+      .perf-category-count strong {{ font-size:12px;font-weight:850; }}
+      .perf-category-count small {{ color:#64748b;font-size:9px;font-weight:750; }}
+      .perf-category-source {{ display:inline-flex;margin:0 9px 6px;padding:2px 6px;border-radius:999px;font-size:9px;font-weight:800; }}
+      .perf-category-source.crm {{ background:#eaf2ff;color:#2454a6; }}
+      .perf-category-source.legacy {{ background:#f1f5f9;color:#475569; }}
+      .perf-category-source.other {{ background:#f3f4f6;color:#4b5563; }}
+      .perf-status-list {{ border-top:1px solid #edf1f5; }}
+      .perf-status-row {{ display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:9px;padding:5px 9px;border-top:1px solid #f2f4f7;color:#526176;font-size:10px;line-height:1.35; }}
+      .perf-status-row:first-child {{ border-top:0; }}
+      .perf-status-name {{ min-width:0;overflow-wrap:anywhere; }}
+      .perf-status-value {{ display:flex;gap:8px;align-items:baseline;white-space:nowrap;font-variant-numeric:tabular-nums; }}
+      .perf-status-value strong {{ color:#26364b;font-size:10px;font-weight:850; }}
+      .perf-status-value small {{ min-width:42px;text-align:right;color:#64748b;font-size:9px;font-weight:750; }}
+      .perf-empty,.perf-detail-empty {{ padding:12px;color:#64748b;font-size:12px; }}
+      @media (max-width:720px) {{ table.perf-table th,table.perf-table td {{ padding:8px 9px; }} .perf-detail-toggle {{ padding:4px 6px;margin-right:4px; }} .perf-detail-grid {{ grid-template-columns:minmax(0,1fr); }} }}
     </style>
-    <div class="compact-outcome-wrap">
-      <table id="{escape(table_id)}" class="compact-outcome-table">
+    <div class="perf-table-wrap">
+      <table id="{escape(table_id)}" class="perf-table">
         <thead><tr><th>{escape(entity_column)}</th><th>Applications</th><th>Pending</th><th>Cancelled</th><th>Live</th><th>Awaiting downstream</th></tr></thead>
         <tbody>
     """
-    for label in labels:
-        key = normalize_person_key(label)
-        group = visible[visible["_EntityKey"] == key]
-        html += f'<tr><td>{escape(label)}</td>{render_cells(group)}</tr>'
-    html += f'<tr class="compact-total"><td>Total</td>{render_cells(visible)}</tr>'
-    html += "</tbody></table></div>"
-    height = min(760, max(190, 78 + (len(labels) + 1) * 48))
-    return html, height
 
+    for agent_index, label in enumerate(labels):
+        entity_key = normalize_person_key(label)
+        agent_group = visible[visible["_EntityKey"] == entity_key].copy()
+        agent_id = f"{table_id}-agent-{agent_index}"
+        agent_detail_id = f"{agent_id}-detail"
+        html += (
+            f'<tr class="perf-agent-row">'
+            f'<td><button type="button" class="perf-agent-toggle" aria-expanded="false" '
+            f'onclick="togglePerfAgent(\'{agent_id}\', this)" title="Show monthly breakdown">+</button>'
+            f'<button type="button" class="perf-detail-toggle" aria-expanded="false" '
+            f'onclick="togglePerfDetail(\'{agent_detail_id}\', this)" title="Show category and status details">Details</button>'
+            f'{escape(label)}</td>{render_cells(agent_group)}</tr>'
+        )
+        html += make_details_row(agent_detail_id, agent_group, parent_agent=agent_id)
+
+        if agent_group.empty:
+            continue
+        month_keys = [int(v) for v in agent_group["_PerfMonthKey"].drop_duplicates().tolist()]
+        month_keys = sorted(month_keys, reverse=True)
+        for month_index, month_key in enumerate(month_keys):
+            month_group = agent_group[agent_group["_PerfMonthKey"] == month_key].copy()
+            month_label = (
+                str(month_group["_PerfMonthLabel"].iloc[0])
+                if not month_group.empty else "Unknown date"
+            )
+            month_id = f"{agent_id}-month-{month_key if month_key else 'unknown'}-{month_index}"
+            month_detail_id = f"{month_id}-detail"
+            html += (
+                f'<tr class="perf-month-row" data-parent-agent="{agent_id}" data-group="{month_id}">'
+                f'<td><button type="button" class="perf-month-toggle" aria-expanded="false" '
+                f'onclick="togglePerfMonth(\'{month_id}\', this)" title="Show daily breakdown">+</button>'
+                f'<button type="button" class="perf-detail-toggle" aria-expanded="false" '
+                f'onclick="togglePerfDetail(\'{month_detail_id}\', this)" title="Show category and status details">Details</button>'
+                f'{escape(month_label)}</td>{render_cells(month_group)}</tr>'
+            )
+            html += make_details_row(
+                month_detail_id, month_group, parent_agent=agent_id, parent_month=month_id
+            )
+
+            day_keys = [
+                str(v) for v in month_group["_PerfDayKey"].dropna().astype(str).unique().tolist()
+                if str(v).strip()
+            ]
+            for day_index, day_key in enumerate(sorted(day_keys, reverse=True)):
+                day_group = month_group[month_group["_PerfDayKey"].astype(str) == day_key].copy()
+                day_label = str(day_group["_PerfDayLabel"].iloc[0]) if not day_group.empty else day_key
+                day_id = f"{month_id}-day-{day_key}-{day_index}"
+                day_detail_id = f"{day_id}-detail"
+                html += (
+                    f'<tr class="perf-day-row" data-parent-month="{month_id}" data-parent-agent="{agent_id}">'
+                    f'<td><span class="perf-indent"></span>'
+                    f'<button type="button" class="perf-detail-toggle" aria-expanded="false" '
+                    f'onclick="togglePerfDetail(\'{day_detail_id}\', this)" title="Show category and status details">Details</button>'
+                    f'{escape(day_label)}</td>{render_cells(day_group)}</tr>'
+                )
+                html += make_details_row(
+                    day_detail_id, day_group, parent_agent=agent_id, parent_month=month_id
+                )
+
+    visible_total = visible
+    total_detail_id = f"{table_id}-total-detail"
+    html += (
+        f'<tr class="perf-total"><td>'
+        f'<button type="button" class="perf-detail-toggle" aria-expanded="false" '
+        f'onclick="togglePerfDetail(\'{total_detail_id}\', this)" title="Show category and status details">Details</button>'
+        f'Total</td>{render_cells(visible_total)}</tr>'
+    )
+    html += make_details_row(total_detail_id, visible_total)
+    html += "</tbody></table></div>"
+    html += f"""
+    <script>
+    (function() {{
+      const table = document.getElementById("{table_id}");
+      if (!table) return;
+
+      window.togglePerfDetail = function(detailId, button) {{
+        const row = document.getElementById(detailId);
+        if (!row || !table.contains(row)) return;
+        const expand = button.getAttribute('aria-expanded') !== 'true';
+        row.classList.toggle('shown', expand);
+        button.setAttribute('aria-expanded', expand ? 'true' : 'false');
+        button.textContent = expand ? 'Hide' : 'Details';
+      }};
+
+      window.togglePerfMonth = function(monthId, button) {{
+        const rows = Array.from(table.querySelectorAll('tr.perf-day-row[data-parent-month="' + monthId + '"]'));
+        const expand = button.getAttribute('aria-expanded') !== 'true';
+        rows.forEach(row => row.classList.toggle('shown', expand));
+        button.setAttribute('aria-expanded', expand ? 'true' : 'false');
+        button.textContent = expand ? '−' : '+';
+        if (!expand) {{
+          const monthRow = Array.from(table.querySelectorAll('tr.perf-month-row')).find(
+            row => row.getAttribute('data-group') === monthId
+          );
+          const monthDetailButton = monthRow ? monthRow.querySelector('.perf-detail-toggle') : null;
+          if (monthDetailButton) {{ monthDetailButton.setAttribute('aria-expanded', 'false'); monthDetailButton.textContent = 'Details'; }}
+          const descendants = Array.from(table.querySelectorAll('[data-parent-month="' + monthId + '"]'));
+          descendants.forEach(row => {{
+            if (row.classList.contains('perf-breakdown-row')) row.classList.remove('shown');
+            const detailButton = row.querySelector('.perf-detail-toggle');
+            if (detailButton) {{ detailButton.setAttribute('aria-expanded', 'false'); detailButton.textContent = 'Details'; }}
+          }});
+        }}
+      }};
+
+      window.togglePerfAgent = function(agentId, button) {{
+        const rows = Array.from(table.querySelectorAll('tr.perf-month-row[data-parent-agent="' + agentId + '"]'));
+        const expand = button.getAttribute('aria-expanded') !== 'true';
+        rows.forEach(row => row.classList.toggle('shown', expand));
+        button.setAttribute('aria-expanded', expand ? 'true' : 'false');
+        button.textContent = expand ? '−' : '+';
+        if (!expand) {{
+          const agentRow = button.closest('tr.perf-agent-row');
+          const agentDetailButton = agentRow ? agentRow.querySelector('.perf-detail-toggle') : null;
+          if (agentDetailButton) {{ agentDetailButton.setAttribute('aria-expanded', 'false'); agentDetailButton.textContent = 'Details'; }}
+          const descendants = Array.from(table.querySelectorAll('[data-parent-agent="' + agentId + '"]'));
+          descendants.forEach(row => {{
+            row.classList.remove('shown');
+            const monthButton = row.querySelector('.perf-month-toggle');
+            if (monthButton) {{ monthButton.setAttribute('aria-expanded', 'false'); monthButton.textContent = '+'; }}
+            const detailButton = row.querySelector('.perf-detail-toggle');
+            if (detailButton) {{ detailButton.setAttribute('aria-expanded', 'false'); detailButton.textContent = 'Details'; }}
+          }});
+        }}
+      }};
+    }})();
+    </script>
+    """
+    # Fixed inner viewport allows long multi-level expansions to scroll without
+    # making the Streamlit page or iframe grow uncontrollably.
+    height = 760 if len(labels) > 8 else min(760, max(330, 145 + len(labels) * 50))
+    return html, height
 
 def render_compact_monthly_table_html(
     monthly_summary_df: pd.DataFrame,
@@ -3383,31 +3683,9 @@ def render_compact_monthly_table_html(
 outcome_df, outcome_bucket_table, outcome_summary = build_application_outcome_hierarchy(master_df)
 outcome_total = len(outcome_df)
 
-# Directly compare the concise/sunburst Live outcome with the same filtered
-# Sparta2/CRM portal population used by the Full KPI Breakdown. Any remaining
-# difference is surfaced on-screen rather than being silently overlooked.
-full_kpi_live_authority = count_status(filtered_portal_df, "Portal Status Clean", "Live")
-concise_live_count = int(outcome_summary.get("Live", 0))
-if concise_live_count != full_kpi_live_authority:
-    live_delta = full_kpi_live_authority - concise_live_count
-    st.warning(
-        "Live reconciliation check: the Full KPI portal source contains "
-        f"{full_kpi_live_authority:,} Live records, while the concise/sunburst "
-        f"application classification contains {concise_live_count:,}. "
-        f"Difference: {live_delta:+,}. Review the portal reconciliation diagnostic "
-        "above and the app logs; unresolved portal rows may have duplicate or "
-        "non-matching application keys."
-    )
-
-# Keep the KPI rail compact and give the selectable Monthly KPI / Sunburst panel
-# most of the available dashboard width.
-kpi_dashboard_col, outcome_chart_col = st.columns([0.84, 2.76], gap="medium")
-
-with kpi_dashboard_col:
-    st.markdown(
-        "<div style='color:#0f9f91;font-size:.60rem;font-weight:850;letter-spacing:.14em;text-transform:uppercase;margin:.1rem 0 .28rem;'>KEY FIGURES</div>",
-        unsafe_allow_html=True,
-    )
+render_section_heading("OVERVIEW", "Executive KPI Cards", "A compact view of application activity and funnel performance.")
+kpi_columns = st.columns([1.55, 0.78, 1.0, 1.05, 1.12], gap="small")
+with kpi_columns[0]:
     st.markdown(
         render_kpi_compartment(
             "Applications & Quality", "01 · APPLICATION FUNNEL", "01", "quality", "grid-2",
@@ -3421,6 +3699,7 @@ with kpi_dashboard_col:
         ),
         unsafe_allow_html=True,
     )
+with kpi_columns[1]:
     st.markdown(
         render_kpi_compartment(
             "Inbound Cancelled", "STANDALONE", "!", "inbound", "grid-1",
@@ -3428,6 +3707,7 @@ with kpi_dashboard_col:
         ),
         unsafe_allow_html=True,
     )
+with kpi_columns[2]:
     st.markdown(
         render_kpi_compartment(
             "Welcome", "02 · WELCOME CALL", "02", "welcome", "grid-2",
@@ -3439,6 +3719,7 @@ with kpi_dashboard_col:
         ),
         unsafe_allow_html=True,
     )
+with kpi_columns[3]:
     st.markdown(
         render_kpi_compartment(
             "Provisioning", "03 · PROVISIONING", "03", "provisioning", "grid-2",
@@ -3450,6 +3731,7 @@ with kpi_dashboard_col:
         ),
         unsafe_allow_html=True,
     )
+with kpi_columns[4]:
     st.markdown(
         render_kpi_compartment(
             "Committed / Live", "04 · DOWNSTREAM PIPELINE", "04", "live", "grid-2",
@@ -3462,384 +3744,385 @@ with kpi_dashboard_col:
         unsafe_allow_html=True,
     )
 
-with outcome_chart_col:
-    render_section_heading(
-        "TRENDS & DRILL-DOWN",
-        "Monthly KPI Breakdown",
-        "Expand any month to inspect daily performance. Use the year and agent filters to focus the view."
-    )
+st.markdown("<div class='sparta-layout-divider'></div>", unsafe_allow_html=True)
 
-    current_year = datetime.now().year
-    years = list(range(2022, current_year + 1))
-    monthly_table_view = st.radio(
-        "Monthly breakdown view",
-        options=["Concise outcome view", "Full KPI breakdown", "Sunburst view"],
+render_section_heading(
+    "TRENDS & DRILL-DOWN",
+    "Monthly KPI Breakdown",
+    "Expand any month to inspect daily performance. Use the year and agent filters to focus the view."
+)
+
+current_year = datetime.now().year
+years = list(range(2022, current_year + 1))
+monthly_table_view = st.radio(
+    "Monthly breakdown view",
+    options=["Concise outcome view", "Full KPI breakdown", "Sunburst view"],
+    index=0,
+    horizontal=True,
+    key="monthly_kpi_table_view",
+)
+concise_colour_mode = "Based on value"
+if monthly_table_view == "Concise outcome view":
+    concise_colour_mode = st.radio(
+        "Shade outcome cells",
+        options=["Based on value", "Based on %"],
         index=0,
         horizontal=True,
-        key="monthly_kpi_table_view",
+        key="monthly_concise_colour_mode",
+        help="Within each outcome column, darker shades indicate higher counts or higher percentages. Monthly rows and daily rows use separate scales.",
     )
-    concise_colour_mode = "Based on value"
-    if monthly_table_view == "Concise outcome view":
-        concise_colour_mode = st.radio(
-            "Shade outcome cells",
-            options=["Based on value", "Based on %"],
+    st.caption("Lighter = lower · darker = higher. Each outcome column has its own gradient.")
+
+if monthly_table_view != "Sunburst view":
+    monthly_filter_year_col, monthly_filter_agent_col = st.columns([0.82, 1.45], gap="small")
+    with monthly_filter_year_col:
+        selected_year = st.selectbox(
+            "Select year",
+            options=years,
+            index=len(years) - 1,
+            key="monthly_kpi_selected_year",
+        )
+
+    # --- Agent dropdown for monthly table (default = All Agents)
+    agent_list = []
+    if "Advisor" in master_raw_df.columns:
+        agent_list = sorted(master_raw_df["Advisor"].dropna().astype(str).unique(), key=lambda s: s.lower())
+    agent_options = ["All Agents"] + agent_list
+    with monthly_filter_agent_col:
+        selected_agent = st.selectbox(
+            "Select Agent",
+            options=agent_options,
             index=0,
-            horizontal=True,
-            key="monthly_concise_colour_mode",
-            help="Within each outcome column, darker shades indicate higher counts or higher percentages. Monthly rows and daily rows use separate scales.",
+            key="monthly_kpi_selected_agent",
         )
-        st.caption("Lighter = lower · darker = higher. Each outcome column has its own gradient.")
+else:
+    # Sunburst uses the main dashboard's active date/agent filters, not the
+    # monthly-table-only filters. Keep safe defaults for the hidden table build.
+    selected_year = int(st.session_state.get("monthly_kpi_selected_year", current_year))
+    selected_agent = str(st.session_state.get("monthly_kpi_selected_agent", "All Agents") or "All Agents")
 
-    if monthly_table_view != "Sunburst view":
-        monthly_filter_year_col, monthly_filter_agent_col = st.columns([0.82, 1.45], gap="small")
-        with monthly_filter_year_col:
-            selected_year = st.selectbox(
-                "Select year",
-                options=years,
-                index=len(years) - 1,
-                key="monthly_kpi_selected_year",
-            )
+# This placeholder keeps the Monthly KPI table in this top dashboard slot,
+# even though its data preparation follows the shared monthly KPI logic below.
+monthly_kpi_table_placeholder = st.empty()
 
-        # --- Agent dropdown for monthly table (default = All Agents)
-        agent_list = []
-        if "Advisor" in master_raw_df.columns:
-            agent_list = sorted(master_raw_df["Advisor"].dropna().astype(str).unique(), key=lambda s: s.lower())
-        agent_options = ["All Agents"] + agent_list
-        with monthly_filter_agent_col:
-            selected_agent = st.selectbox(
-                "Select Agent",
-                options=agent_options,
-                index=0,
-                key="monthly_kpi_selected_agent",
-            )
+if monthly_table_view == "Sunburst view":
+    st.markdown(
+        """<div style="padding:.2rem .15rem .35rem;">
+        <div style="color:#0f9f91;font-size:.62rem;font-weight:850;letter-spacing:.14em;text-transform:uppercase;">APPLICATION OUTCOMES</div>
+        <div style="color:#14233b;font-size:1.05rem;font-weight:850;line-height:1.2;margin-top:.12rem;">Live · Pending · Cancelled · Awaiting downstream</div>
+        <div style="color:#718096;font-size:.70rem;line-height:1.35;margin-top:.2rem;">All levels are shown together: All Applications → application outcomes → stage buckets → exact original CRM status values. Labels sit directly on the sectors; hover over any segment for its exact value, count and source field. Dispatch / Letter fields appear under Confirmation, with their original field names retained.</div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    compact_outcome_html = []
+    for name, color in [("Live", "#D9F2E3"), ("Pending", "#FFF2C2"), ("Cancelled", "#F8D7DA"), ("Awaiting downstream", "#E2E8F0")]:
+        value = int(outcome_summary.get(name, 0))
+        share = value / outcome_total * 100 if outcome_total else 0.0
+        compact_outcome_html.append(
+            f'<span style="display:inline-flex;align-items:center;gap:.22rem;margin:0 .55rem .25rem 0;'
+            f'font-size:.72rem;color:#40516a;"><span style="width:8px;height:8px;border-radius:50%;background:{color};display:inline-block;"></span>'
+            f'<b style="color:#172942;">{name} {value:,}</b> <span style="color:#8491a3;">({share:.1f}%)</span></span>'
+        )
+    st.markdown("<div style='margin:.1rem 0 .2rem;'>" + "".join(compact_outcome_html) + "</div>", unsafe_allow_html=True)
+
+    if outcome_total == 0:
+        st.info("No applications are available for the selected reporting period.")
+    elif go is None:
+        st.warning("Plotly is not installed. Use the exact values table below to inspect every source status.")
     else:
-        # Sunburst uses the main dashboard's active date/agent filters, not the
-        # monthly-table-only filters. Keep safe defaults for the hidden table build.
-        selected_year = int(st.session_state.get("monthly_kpi_selected_year", current_year))
-        selected_agent = str(st.session_state.get("monthly_kpi_selected_agent", "All Agents") or "All Agents")
+        # Four fixed hierarchy levels: All Applications -> Outcome -> Stage Bucket ->
+        # exact original status. Every level is rendered together in this static view.
+        # A single soft colour is used for each outcome across all three
+        # sunburst rings (outcome, stage bucket and exact CRM status).
+        # The neutral centre remains separate so the hierarchy is easy to read.
+        outcome_colors = {
+            "Live": "#D9F2E3",       # Light green
+            "Pending": "#FFF2C2",    # Light yellow
+            "Cancelled": "#F8D7DA",  # Light red
+            "Awaiting downstream": "#E2E8F0",  # Neutral: Welcome Done, no later outcome
+        }
+        bucket_colors = {
+            "Inbound": "#c2410c",
+            "Quality": "#2563eb",
+            "Welcome": "#7c3aed",
+            "Provisioning": "#0891b2",
+            "Confirmation": "#4f46e5",
+            "Onboarding": "#0f766e",
+        }
+        bucket_light_colors = {
+            "Inbound": "#fed7aa",
+            "Quality": "#bfdbfe",
+            "Welcome": "#ddd6fe",
+            "Provisioning": "#a5f3fc",
+            "Confirmation": "#c7d2fe",
+            "Onboarding": "#99f6e4",
+        }
+        ordered_outcomes = ["Live", "Pending", "Cancelled", "Awaiting downstream"]
+        ordered_buckets = ["Inbound", "Quality", "Welcome", "Provisioning", "Confirmation", "Onboarding"]
 
-    # This placeholder keeps the Monthly KPI table in this top dashboard slot,
-    # even though its data preparation follows the shared monthly KPI logic below.
-    monthly_kpi_table_placeholder = st.empty()
-
-    if monthly_table_view == "Sunburst view":
-        st.markdown(
-            """<div style="padding:.2rem .15rem .35rem;">
-            <div style="color:#0f9f91;font-size:.62rem;font-weight:850;letter-spacing:.14em;text-transform:uppercase;">APPLICATION OUTCOMES</div>
-            <div style="color:#14233b;font-size:1.05rem;font-weight:850;line-height:1.2;margin-top:.12rem;">Live · Pending · Cancelled · Awaiting downstream</div>
-            <div style="color:#718096;font-size:.70rem;line-height:1.35;margin-top:.2rem;">All levels are shown together: All Applications → application outcomes → stage buckets → exact original CRM status values. Labels sit directly on the sectors; hover over any segment for its exact value, count and source field. Dispatch / Letter fields appear under Confirmation, with their original field names retained.</div>
-            </div>""",
-            unsafe_allow_html=True,
+        # Merge identical original status text within the same Outcome + Bucket
+        # for a clear chart leaf. The detailed table below keeps the individual
+        # Source and Source field values separately reconcilable.
+        chart_status_table = (
+            outcome_bucket_table.groupby(["Outcome", "Bucket", "Status"], dropna=False)
+            .agg(
+                Applications=("Applications", "sum"),
+                Source_Details=(
+                    "Source",
+                    lambda values: "; ".join(sorted(set(str(v) for v in values if str(v).strip()))),
+                ),
+                Source_Fields=(
+                    "Stage",
+                    lambda values: "; ".join(sorted(set(str(v) for v in values if str(v).strip()))),
+                ),
+            )
+            .reset_index()
         )
 
-        compact_outcome_html = []
-        for name, color in [("Live", "#D9F2E3"), ("Pending", "#FFF2C2"), ("Cancelled", "#F8D7DA"), ("Awaiting downstream", "#E2E8F0")]:
-            value = int(outcome_summary.get(name, 0))
-            share = value / outcome_total * 100 if outcome_total else 0.0
-            compact_outcome_html.append(
-                f'<span style="display:inline-flex;align-items:center;gap:.22rem;margin:0 .55rem .25rem 0;'
-                f'font-size:.72rem;color:#40516a;"><span style="width:8px;height:8px;border-radius:50%;background:{color};display:inline-block;"></span>'
-                f'<b style="color:#172942;">{name} {value:,}</b> <span style="color:#8491a3;">({share:.1f}%)</span></span>'
-            )
-        st.markdown("<div style='margin:.1rem 0 .2rem;'>" + "".join(compact_outcome_html) + "</div>", unsafe_allow_html=True)
+        # Font sizes are assigned per sector so short labels can be prominent,
+        # while long CRM status names use a slightly smaller size. Counts are
+        # rendered on a second line inside every sector.
+        def _sunburst_font_size(label, value, kind):
+            if kind == "root":
+                return 20
+            if kind == "outcome":
+                return 19
+            if kind == "bucket":
+                return 16
 
-        if outcome_total == 0:
-            st.info("No applications are available for the selected reporting period.")
-        elif go is None:
-            st.warning("Plotly is not installed. Use the exact values table below to inspect every source status.")
-        else:
-            # Four fixed hierarchy levels: All Applications -> Outcome -> Stage Bucket ->
-            # exact original status. Every level is rendered together in this static view.
-            # A single soft colour is used for each outcome across all three
-            # sunburst rings (outcome, stage bucket and exact CRM status).
-            # The neutral centre remains separate so the hierarchy is easy to read.
-            outcome_colors = {
-                "Live": "#D9F2E3",       # Light green
-                "Pending": "#FFF2C2",    # Light yellow
-                "Cancelled": "#F8D7DA",  # Light red
-                "Awaiting downstream": "#E2E8F0",  # Neutral: Welcome Done, no later outcome
+            label_length = len(str(label))
+            if int(value) >= 30:
+                base_size = 18
+            elif int(value) >= 15:
+                base_size = 17
+            elif int(value) >= 8:
+                base_size = 16
+            elif int(value) >= 4:
+                base_size = 15
+            else:
+                base_size = 14
+
+            if label_length > 38:
+                length_penalty = 4
+            elif label_length > 30:
+                length_penalty = 3
+            elif label_length > 22:
+                length_penalty = 2
+            elif label_length > 14:
+                length_penalty = 1
+            else:
+                length_penalty = 0
+            return max(11, base_size - length_penalty)
+
+        node_ids = ["all-applications"]
+        node_labels = ["All Applications"]
+        node_parents = [""]
+        node_values = [int(outcome_total)]
+        node_colors = ["#eaf0f6"]
+        node_font_sizes = [_sunburst_font_size("All Applications", outcome_total, "root")]
+        node_customdata = [["All Applications", "100.0%", "100.0%", "100.0%", "All Applications", "All Applications", ""]]
+        node_lookup = {
+            "all-applications": {
+                "id": "all-applications", "label": "All Applications", "parent": "",
+                "value": int(outcome_total), "kind": "root", "outcome": "All Applications",
+                "bucket": "All Applications",
             }
-            bucket_colors = {
-                "Inbound": "#c2410c",
-                "Quality": "#2563eb",
-                "Welcome": "#7c3aed",
-                "Provisioning": "#0891b2",
-                "Confirmation": "#4f46e5",
-                "Onboarding": "#0f766e",
+        }
+        node_children = {"all-applications": []}
+        outcome_counts = {name: int(outcome_summary.get(name, 0)) for name in ordered_outcomes}
+        bucket_counts = (
+            outcome_bucket_table.groupby(["Outcome", "Bucket"])["Applications"].sum().to_dict()
+            if not outcome_bucket_table.empty else {}
+        )
+
+        def _add_hierarchy_node(node_id, label, parent_id, value, color, custom, kind, outcome, bucket, source_details=""):
+            node_ids.append(node_id)
+            node_labels.append(str(label))
+            node_parents.append(parent_id)
+            node_values.append(int(value))
+            node_colors.append(color)
+            node_font_sizes.append(_sunburst_font_size(label, value, kind))
+            node_customdata.append(custom)
+            node_lookup[node_id] = {
+                "id": node_id, "label": str(label), "parent": parent_id,
+                "value": int(value), "kind": kind, "outcome": outcome,
+                "bucket": bucket, "source_details": source_details,
             }
-            bucket_light_colors = {
-                "Inbound": "#fed7aa",
-                "Quality": "#bfdbfe",
-                "Welcome": "#ddd6fe",
-                "Provisioning": "#a5f3fc",
-                "Confirmation": "#c7d2fe",
-                "Onboarding": "#99f6e4",
-            }
-            ordered_outcomes = ["Live", "Pending", "Cancelled", "Awaiting downstream"]
-            ordered_buckets = ["Inbound", "Quality", "Welcome", "Provisioning", "Confirmation", "Onboarding"]
+            node_children.setdefault(parent_id, []).append(node_id)
+            node_children.setdefault(node_id, [])
 
-            # Merge identical original status text within the same Outcome + Bucket
-            # for a clear chart leaf. The detailed table below keeps the individual
-            # Source and Source field values separately reconcilable.
-            chart_status_table = (
-                outcome_bucket_table.groupby(["Outcome", "Bucket", "Status"], dropna=False)
-                .agg(
-                    Applications=("Applications", "sum"),
-                    Source_Details=(
-                        "Source",
-                        lambda values: "; ".join(sorted(set(str(v) for v in values if str(v).strip()))),
-                    ),
-                    Source_Fields=(
-                        "Stage",
-                        lambda values: "; ".join(sorted(set(str(v) for v in values if str(v).strip()))),
-                    ),
-                )
-                .reset_index()
-            )
-
-            # Font sizes are assigned per sector so short labels can be prominent,
-            # while long CRM status names use a slightly smaller size. Counts are
-            # rendered on a second line inside every sector.
-            def _sunburst_font_size(label, value, kind):
-                if kind == "root":
-                    return 20
-                if kind == "outcome":
-                    return 19
-                if kind == "bucket":
-                    return 16
-
-                label_length = len(str(label))
-                if int(value) >= 30:
-                    base_size = 18
-                elif int(value) >= 15:
-                    base_size = 17
-                elif int(value) >= 8:
-                    base_size = 16
-                elif int(value) >= 4:
-                    base_size = 15
-                else:
-                    base_size = 14
-
-                if label_length > 38:
-                    length_penalty = 4
-                elif label_length > 30:
-                    length_penalty = 3
-                elif label_length > 22:
-                    length_penalty = 2
-                elif label_length > 14:
-                    length_penalty = 1
-                else:
-                    length_penalty = 0
-                return max(11, base_size - length_penalty)
-
-            node_ids = ["all-applications"]
-            node_labels = ["All Applications"]
-            node_parents = [""]
-            node_values = [int(outcome_total)]
-            node_colors = ["#eaf0f6"]
-            node_font_sizes = [_sunburst_font_size("All Applications", outcome_total, "root")]
-            node_customdata = [["All Applications", "100.0%", "100.0%", "100.0%", "All Applications", "All Applications", ""]]
-            node_lookup = {
-                "all-applications": {
-                    "id": "all-applications", "label": "All Applications", "parent": "",
-                    "value": int(outcome_total), "kind": "root", "outcome": "All Applications",
-                    "bucket": "All Applications",
-                }
-            }
-            node_children = {"all-applications": []}
-            outcome_counts = {name: int(outcome_summary.get(name, 0)) for name in ordered_outcomes}
-            bucket_counts = (
-                outcome_bucket_table.groupby(["Outcome", "Bucket"])["Applications"].sum().to_dict()
-                if not outcome_bucket_table.empty else {}
+        for outcome_name in ordered_outcomes:
+            outcome_id = f"outcome::{outcome_name}"
+            outcome_count = outcome_counts[outcome_name]
+            outcome_share = outcome_count / outcome_total * 100 if outcome_total else 0.0
+            _add_hierarchy_node(
+                outcome_id, outcome_name, "all-applications", outcome_count,
+                outcome_colors[outcome_name],
+                [outcome_name, f"{outcome_share:.1f}%", "100.0%", "100.0%", outcome_name, "All Applications", ""],
+                "outcome", outcome_name, "All Applications",
             )
 
-            def _add_hierarchy_node(node_id, label, parent_id, value, color, custom, kind, outcome, bucket, source_details=""):
-                node_ids.append(node_id)
-                node_labels.append(str(label))
-                node_parents.append(parent_id)
-                node_values.append(int(value))
-                node_colors.append(color)
-                node_font_sizes.append(_sunburst_font_size(label, value, kind))
-                node_customdata.append(custom)
-                node_lookup[node_id] = {
-                    "id": node_id, "label": str(label), "parent": parent_id,
-                    "value": int(value), "kind": kind, "outcome": outcome,
-                    "bucket": bucket, "source_details": source_details,
-                }
-                node_children.setdefault(parent_id, []).append(node_id)
-                node_children.setdefault(node_id, [])
-
-            for outcome_name in ordered_outcomes:
-                outcome_id = f"outcome::{outcome_name}"
-                outcome_count = outcome_counts[outcome_name]
-                outcome_share = outcome_count / outcome_total * 100 if outcome_total else 0.0
+            for bucket_name in ordered_buckets:
+                bucket_count = int(bucket_counts.get((outcome_name, bucket_name), 0))
+                if bucket_count <= 0:
+                    continue
+                bucket_id = f"bucket::{outcome_name}::{bucket_name}"
+                bucket_share_all = bucket_count / outcome_total * 100 if outcome_total else 0.0
+                bucket_share_outcome = bucket_count / outcome_count * 100 if outcome_count else 0.0
                 _add_hierarchy_node(
-                    outcome_id, outcome_name, "all-applications", outcome_count,
+                    bucket_id, bucket_name, outcome_id, bucket_count,
                     outcome_colors[outcome_name],
-                    [outcome_name, f"{outcome_share:.1f}%", "100.0%", "100.0%", outcome_name, "All Applications", ""],
-                    "outcome", outcome_name, "All Applications",
+                    [bucket_name, f"{bucket_share_all:.1f}%", f"{bucket_share_outcome:.1f}%", "100.0%", outcome_name, bucket_name, ""],
+                    "bucket", outcome_name, bucket_name,
                 )
 
-                for bucket_name in ordered_buckets:
-                    bucket_count = int(bucket_counts.get((outcome_name, bucket_name), 0))
-                    if bucket_count <= 0:
-                        continue
-                    bucket_id = f"bucket::{outcome_name}::{bucket_name}"
-                    bucket_share_all = bucket_count / outcome_total * 100 if outcome_total else 0.0
-                    bucket_share_outcome = bucket_count / outcome_count * 100 if outcome_count else 0.0
+                leaves = chart_status_table[
+                    (chart_status_table["Outcome"] == outcome_name)
+                    & (chart_status_table["Bucket"] == bucket_name)
+                ].sort_values(["Applications", "Status"], ascending=[False, True])
+                for leaf_index, leaf in leaves.reset_index(drop=True).iterrows():
+                    status = str(leaf["Status"])
+                    count = int(leaf["Applications"])
+                    leaf_id = f"leaf::{outcome_name}::{bucket_name}::{leaf_index}"
+                    share_all = count / outcome_total * 100 if outcome_total else 0.0
+                    share_outcome = count / outcome_count * 100 if outcome_count else 0.0
+                    share_bucket = count / bucket_count * 100 if bucket_count else 0.0
+                    source_details = "; ".join(
+                        part for part in [str(leaf["Source_Details"]), str(leaf["Source_Fields"])] if part
+                    )
                     _add_hierarchy_node(
-                        bucket_id, bucket_name, outcome_id, bucket_count,
-                        outcome_colors[outcome_name],
-                        [bucket_name, f"{bucket_share_all:.1f}%", f"{bucket_share_outcome:.1f}%", "100.0%", outcome_name, bucket_name, ""],
-                        "bucket", outcome_name, bucket_name,
+                        leaf_id, status, bucket_id, count, outcome_colors[outcome_name],
+                        [status, f"{share_all:.1f}%", f"{share_outcome:.1f}%", f"{share_bucket:.1f}%", outcome_name, bucket_name, source_details],
+                        "status", outcome_name, bucket_name, source_details,
                     )
 
-                    leaves = chart_status_table[
-                        (chart_status_table["Outcome"] == outcome_name)
-                        & (chart_status_table["Bucket"] == bucket_name)
-                    ].sort_values(["Applications", "Status"], ascending=[False, True])
-                    for leaf_index, leaf in leaves.reset_index(drop=True).iterrows():
-                        status = str(leaf["Status"])
-                        count = int(leaf["Applications"])
-                        leaf_id = f"leaf::{outcome_name}::{bucket_name}::{leaf_index}"
-                        share_all = count / outcome_total * 100 if outcome_total else 0.0
-                        share_outcome = count / outcome_count * 100 if outcome_count else 0.0
-                        share_bucket = count / bucket_count * 100 if bucket_count else 0.0
-                        source_details = "; ".join(
-                            part for part in [str(leaf["Source_Details"]), str(leaf["Source_Fields"])] if part
-                        )
-                        _add_hierarchy_node(
-                            leaf_id, status, bucket_id, count, outcome_colors[outcome_name],
-                            [status, f"{share_all:.1f}%", f"{share_outcome:.1f}%", f"{share_bucket:.1f}%", outcome_name, bucket_name, source_details],
-                            "status", outcome_name, bucket_name, source_details,
-                        )
+        if sum(node_values[i] for i, parent_id in enumerate(node_parents) if parent_id == "all-applications") != outcome_total:
+            raise ValueError("Sunburst outcome ring does not reconcile to total applications.")
+        for outcome_name in ordered_outcomes:
+            outcome_id = f"outcome::{outcome_name}"
+            children_total = sum(node_lookup[nid]["value"] for nid in node_children.get(outcome_id, []))
+            if children_total != outcome_counts[outcome_name]:
+                raise ValueError(f"Sunburst {outcome_name} bucket ring does not reconcile.")
+        for node_id, meta in list(node_lookup.items()):
+            if meta["kind"] == "bucket":
+                leaves_total = sum(node_lookup[nid]["value"] for nid in node_children.get(node_id, []))
+                if leaves_total != meta["value"]:
+                    raise ValueError(f"Sunburst {meta['bucket']} status ring does not reconcile.")
 
-            if sum(node_values[i] for i, parent_id in enumerate(node_parents) if parent_id == "all-applications") != outcome_total:
-                raise ValueError("Sunburst outcome ring does not reconcile to total applications.")
-            for outcome_name in ordered_outcomes:
-                outcome_id = f"outcome::{outcome_name}"
-                children_total = sum(node_lookup[nid]["value"] for nid in node_children.get(outcome_id, []))
-                if children_total != outcome_counts[outcome_name]:
-                    raise ValueError(f"Sunburst {outcome_name} bucket ring does not reconcile.")
-            for node_id, meta in list(node_lookup.items()):
-                if meta["kind"] == "bucket":
-                    leaves_total = sum(node_lookup[nid]["value"] for nid in node_children.get(node_id, []))
-                    if leaves_total != meta["value"]:
-                        raise ValueError(f"Sunburst {meta['bucket']} status ring does not reconcile.")
+        # Rebuild the final colour array directly from the outcome lookup.
+        # This is deliberately done after the hierarchy is complete so every
+        # outcome, bucket and status sector receives the exact same solid fill.
+        # Only the centre/root uses a neutral colour.
+        root_colour = "#eaf0f6"
+        node_colors = [
+            root_colour if node_id == "all-applications"
+            else outcome_colors[node_lookup[node_id]["outcome"]]
+            for node_id in node_ids
+        ]
+        for node_id, colour in zip(node_ids, node_colors):
+            if node_id != "all-applications":
+                expected_colour = outcome_colors[node_lookup[node_id]["outcome"]]
+                if colour != expected_colour:
+                    raise ValueError(f"Sunburst colour mismatch for {node_id}: {colour} != {expected_colour}")
 
-            # Rebuild the final colour array directly from the outcome lookup.
-            # This is deliberately done after the hierarchy is complete so every
-            # outcome, bucket and status sector receives the exact same solid fill.
-            # Only the centre/root uses a neutral colour.
-            root_colour = "#eaf0f6"
-            node_colors = [
-                root_colour if node_id == "all-applications"
-                else outcome_colors[node_lookup[node_id]["outcome"]]
-                for node_id in node_ids
-            ]
-            for node_id, colour in zip(node_ids, node_colors):
-                if node_id != "all-applications":
-                    expected_colour = outcome_colors[node_lookup[node_id]["outcome"]]
-                    if colour != expected_colour:
-                        raise ValueError(f"Sunburst colour mismatch for {node_id}: {colour} != {expected_colour}")
+        # Render every hierarchy level at once. No chart selection events,
+        # session-state navigation, external callouts, or chart-triggered reruns.
+        # The full sunburst domain is used so the rings can occupy the maximum
+        # available chart area. Small labels are reduced rather than moved outside.
+        display_labels = list(node_labels)
+        chart_width = 1200
+        chart_height = 980
 
-            # Render every hierarchy level at once. No chart selection events,
-            # session-state navigation, external callouts, or chart-triggered reruns.
-            # The full sunburst domain is used so the rings can occupy the maximum
-            # available chart area. Small labels are reduced rather than moved outside.
-            display_labels = list(node_labels)
-            chart_width = 1200
-            chart_height = 980
-
-            fig = go.Figure(
-                go.Sunburst(
-                    ids=node_ids,
-                    labels=display_labels,
-                    parents=node_parents,
-                    values=node_values,
-                    branchvalues="total",
-                    sort=False,
-                    rotation=0,
-                    level="",
-                    maxdepth=4,
-                    # Use virtually the whole plot area for the circular hierarchy.
-                    domain=dict(x=[0.01, 0.99], y=[0.01, 0.99]),
-                    # Solid opaque fills prevent any apparent depth-based tinting.
-                    # A thicker white divider creates crisp, consistent boundaries between
-                    # every sector and ring while preserving the pastel fills.
-                    marker=dict(
-                        colors=node_colors,
-                        line=dict(color="#ffffff", width=2.5),
-                    ),
-                    customdata=node_customdata,
-                    textinfo="label",
-                    texttemplate="<b>%{label}</b><br>%{value:,.0f}",
-                    insidetextorientation="auto",
-                    textfont=dict(size=node_font_sizes, color="#14233b", family="Inter, Segoe UI, Arial, sans-serif"),
-                    insidetextfont=dict(size=node_font_sizes, color="#14233b", family="Inter, Segoe UI, Arial, sans-serif"),
-                    hovertemplate=(
-                        "<b>%{customdata[0]}</b><br>"
-                        "Applications: %{value:,.0f}<br>"
-                        "% of all applications: %{customdata[1]}<br>"
-                        "% within %{customdata[4]}: %{customdata[2]}<br>"
-                        "% within %{customdata[5]}: %{customdata[3]}<br>"
-                        "Source / original field: %{customdata[6]}<extra></extra>"
-                    ),
-                    hoverlabel=dict(
-                        bgcolor="#ffffff", bordercolor="#d7e1ec",
-                        font=dict(size=15, color="#172942", family="Inter, Segoe UI, Arial, sans-serif"),
-                        namelength=-1,
-                    ),
-                )
+        fig = go.Figure(
+            go.Sunburst(
+                ids=node_ids,
+                labels=display_labels,
+                parents=node_parents,
+                values=node_values,
+                branchvalues="total",
+                sort=False,
+                rotation=0,
+                level="",
+                maxdepth=4,
+                # Use virtually the whole plot area for the circular hierarchy.
+                domain=dict(x=[0.01, 0.99], y=[0.01, 0.99]),
+                # Solid opaque fills prevent any apparent depth-based tinting.
+                # A thicker white divider creates crisp, consistent boundaries between
+                # every sector and ring while preserving the pastel fills.
+                marker=dict(
+                    colors=node_colors,
+                    line=dict(color="#ffffff", width=2.5),
+                ),
+                customdata=node_customdata,
+                textinfo="label",
+                texttemplate="<b>%{label}</b><br>%{value:,.0f}",
+                insidetextorientation="auto",
+                textfont=dict(size=node_font_sizes, color="#14233b", family="Inter, Segoe UI, Arial, sans-serif"),
+                insidetextfont=dict(size=node_font_sizes, color="#14233b", family="Inter, Segoe UI, Arial, sans-serif"),
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b><br>"
+                    "Applications: %{value:,.0f}<br>"
+                    "% of all applications: %{customdata[1]}<br>"
+                    "% within %{customdata[4]}: %{customdata[2]}<br>"
+                    "% within %{customdata[5]}: %{customdata[3]}<br>"
+                    "Source / original field: %{customdata[6]}<extra></extra>"
+                ),
+                hoverlabel=dict(
+                    bgcolor="#ffffff", bordercolor="#d7e1ec",
+                    font=dict(size=15, color="#172942", family="Inter, Segoe UI, Arial, sans-serif"),
+                    namelength=-1,
+                ),
             )
-            fig.update_layout(
-                width=chart_width,
-                height=chart_height,
-                margin=dict(t=4, l=4, r=4, b=4),
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="rgba(0,0,0,0)",
-                font=dict(family="Inter, Segoe UI, Arial, sans-serif", size=14, color="#172942"),
-                uniformtext=dict(minsize=11, mode="show"),
-            )
-            with st.container(border=True):
-                st.plotly_chart(
-                    fig,
-                    use_container_width=True,
-                    config={"displayModeBar": False, "scrollZoom": False, "responsive": True},
-                )
-                st.caption(
-                    "All four levels are visible by default. Each sector displays its category name and "
-                    "application count directly inside the ring, with larger fonts for shorter labels and "
-                    "smaller fonts for longer CRM status names. Outcome colours remain consistent through "
-                    "every outer ring. Hover over any sector for exact percentages and source details; the "
-                    "complete value list remains below."
-                )
-
-
-        # Complete source-value reconciliation stays available without occupying the
-        # main dashboard: every distinct original status retains its Source and Stage.
-        with st.expander("View all original source values and counts", expanded=False):
-            display_outcome_table = outcome_bucket_table.rename(
-                columns={"Bucket": "Stage bucket", "Stage": "Original source field", "Status": "Original status value"}
-            )
-            st.dataframe(
-                display_outcome_table,
-                hide_index=True,
+        )
+        fig.update_layout(
+            width=chart_width,
+            height=chart_height,
+            margin=dict(t=4, l=4, r=4, b=4),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(family="Inter, Segoe UI, Arial, sans-serif", size=14, color="#172942"),
+            uniformtext=dict(minsize=11, mode="show"),
+        )
+        with st.container(border=True):
+            st.plotly_chart(
+                fig,
                 use_container_width=True,
-                column_config={
-                    "Outcome": st.column_config.TextColumn("Outcome", width="small"),
-                    "Source": st.column_config.TextColumn("Source", width="small"),
-                    "Stage bucket": st.column_config.TextColumn("Stage bucket", width="small"),
-                    "Original source field": st.column_config.TextColumn("Original source field", width="medium"),
-                    "Original status value": st.column_config.TextColumn("Original status value", width="large"),
-                    "Applications": st.column_config.NumberColumn("Applications", format="%d"),
-                    "% of Total": st.column_config.TextColumn("% of Total", width="small"),
-                },
+                config={"displayModeBar": False, "scrollZoom": False, "responsive": True},
             )
+            st.caption(
+                "All four levels are visible by default. Each sector displays its category name and "
+                "application count directly inside the ring, with larger fonts for shorter labels and "
+                "smaller fonts for longer CRM status names. Outcome colours remain consistent through "
+                "every outer ring. Hover over any sector for exact percentages and source details; the "
+                "complete value list remains below."
+            )
+
+
+    # Complete source-value reconciliation stays available without occupying the
+    # main dashboard: every distinct original status retains its Source and Stage.
+    with st.expander("View all original source values and counts", expanded=False):
+        display_outcome_table = outcome_bucket_table.rename(
+            columns={"Bucket": "Stage bucket", "Stage": "Original source field", "Status": "Original status value"}
+        )
+        st.dataframe(
+            display_outcome_table,
+            hide_index=True,
+            use_container_width=True,
+            column_config={
+                "Outcome": st.column_config.TextColumn("Outcome", width="small"),
+                "Source": st.column_config.TextColumn("Source", width="small"),
+                "Stage bucket": st.column_config.TextColumn("Stage bucket", width="small"),
+                "Original source field": st.column_config.TextColumn("Original source field", width="medium"),
+                "Original status value": st.column_config.TextColumn("Original status value", width="large"),
+                "Applications": st.column_config.NumberColumn("Applications", format="%d"),
+                "% of Total": st.column_config.TextColumn("% of Total", width="small"),
+            },
+        )
 
 # ==========================================================
 # MONTHLY KPI DATA BUILD
-# Results render into the top dashboard slot beside the KPI rail.
+# Monthly KPI data is prepared here and rendered into the full-width panel above.
 # ==========================================================
 # Build monthly application and portal frames for the selected year
 monthly_app_df = master_raw_df.dropna(subset=["Period_Sort"]).copy()
@@ -6581,5 +6864,4 @@ elif selected_performance_table == "📞 Welcome Caller Performance":
 # FOOTER
 # ==========================================================
 st.divider()
-st.success("✅ Data loaded successfully")
-st.caption(f"Dashboard refreshed at {datetime.now().strftime('%d %b %Y %H:%M:%S')}")
+st.caption(f"Dashboard refreshed · {datetime.now().strftime('%d %b %Y %H:%M:%S')}")
