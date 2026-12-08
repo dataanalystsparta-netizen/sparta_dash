@@ -1,6 +1,6 @@
 """
 Sparta Executive Sales Dashboard — modern visual refresh.
-Preserves editable projection weights, agent/month filters, KPI logic, hybrid sources, attendance/SPD, and all interactive tables.
+Preserves projection calculations at fixed default weights, agent/month filters, KPI logic, hybrid sources, attendance/SPD, and interactive concise tables.
 
 - New dropdown "Select Agent (Monthly table)" appears in the Monthly KPI section.
 - Default: "All Agents" (entire team). Selecting an agent filters the monthly table
@@ -11,7 +11,7 @@ Preserves editable projection weights, agent/month filters, KPI logic, hybrid so
 - CRM Connectivity: Committed counts in both Provisioning Completed and Committed Rem.; legacy rows remain unclassified for Provisioning.
 - Executive KPI cards use a compact two-row, multi-column layout.
 - Executive KPI cards sit above the full-width Monthly KPI Breakdown, with Concise, Full KPI and Sunburst views selectable in one panel.
-- Monthly KPI and Performance Breakdown each default to a concise Applications / Pending / Cancelled / Live / Awaiting downstream view, with a radio switch to the original detailed table.
+- Monthly KPI and Performance Breakdown use concise Applications / Pending / Cancelled / Live / Awaiting downstream views with expandable detail.
 - Hybrid record keys are filled per row, so legacy Sparta / Sparta2 records still reconcile when CRM rows already contain _RecordKey.
 - Concise outcome tables use mutually exclusive application-level outcomes for both sources; Welcome Done with no later-stage status is shown separately as Awaiting downstream.
 """
@@ -1979,25 +1979,13 @@ with st.container(border=True):
         include_untagged = st.checkbox("Include Untagged Names", value=True)
 
 # ==========================================================
-# Projection weights (editable by user)
+# Projection assumptions (fixed defaults; editable controls removed)
 # ==========================================================
-render_section_heading("FORECAST SETTINGS", "Projection weights", "Tune the contribution of committed and pending applications to projected live sales.")
-with st.container(border=True):
-    proj_col1, proj_col2, proj_col3, proj_col4 = st.columns([1, 1, 1, 2])
-    with proj_col1:
-        committed_pct_input = st.number_input("Committed weight %", min_value=0, max_value=100, value=60, step=1, help="Percent of committed expected to convert to Live")
-    with proj_col2:
-        welcome_pending_pct_input = st.number_input("Welcome Pending weight %", min_value=0, max_value=100, value=35, step=1, help="Percent of Welcome Pending expected to convert to Live")
-    with proj_col3:
-        quality_pending_pct_input = st.number_input("Quality Pending weight %", min_value=0, max_value=100, value=25, step=1, help="Percent of Quality Pending expected to convert to Live")
-    with proj_col4:
-        st.markdown(
-            f"""
-            **Applied formula** (per row):  
-            Projected Live = Live + ({committed_pct_input}% × Committed) + ({welcome_pending_pct_input}% × Welcome Pending) + ({quality_pending_pct_input}% × QA Pending)
-            """
-        )
-
+# Keep the established forecast formula and default weights so projected-live
+# figures remain unchanged, while removing the Projection Weights UI.
+committed_pct_input = 60
+welcome_pending_pct_input = 35
+quality_pending_pct_input = 25
 committed_frac = committed_pct_input / 100.0
 welcome_pending_frac = welcome_pending_pct_input / 100.0
 quality_pending_frac = quality_pending_pct_input / 100.0
@@ -2777,6 +2765,7 @@ def render_compact_performance_table_html(
     table_id: str,
     legacy_portal_df: pd.DataFrame | None = None,
     legacy_portal_entity_column: str = "",
+    colour_mode: str | None = None,
 ) -> tuple[str, int]:
     """Render staff outcomes with Agent -> Month -> Day -> status detail drill-down.
 
@@ -2843,6 +2832,18 @@ def render_compact_performance_table_html(
         "Live": "live",
         "Awaiting downstream": "awaiting",
     }
+    gradient_enabled = colour_mode is not None
+    colour_mode = (
+        "Based on %"
+        if gradient_enabled and str(colour_mode).strip().lower() in {"based on %", "based on percentage", "percentage", "%"}
+        else "Based on value"
+    )
+    colour_targets = {
+        "Pending": (245, 158, 11),
+        "Cancelled": (239, 68, 68),
+        "Live": (34, 197, 94),
+        "Awaiting downstream": (100, 116, 139),
+    }
     source_labels = {
         "crm": ("CRM", "crm"),
         "excel / legacy": ("Legacy Excel", "legacy"),
@@ -2851,18 +2852,61 @@ def render_compact_performance_table_html(
         "excel": ("Legacy Excel", "legacy"),
     }
 
-    def render_cells(group: pd.DataFrame) -> str:
+    def _performance_metrics(group: pd.DataFrame) -> dict:
         counts = get_sunburst_outcome_counts(group)
         total = int(counts.get("Applications", 0) or 0)
+        metrics = {"Applications": total}
+        for outcome in outcomes_order:
+            count = int(counts.get(outcome, 0) or 0)
+            metrics[outcome] = count
+            metrics[f"{outcome} %"] = (count / total * 100.0) if total else 0.0
+        return metrics
+
+    def _performance_gradient_scales(groups) -> dict:
+        scales = {}
+        metric_rows = [_performance_metrics(group) for group in groups]
+        for outcome in outcomes_order:
+            metric_key = outcome if colour_mode == "Based on value" else f"{outcome} %"
+            scales[outcome] = max(
+                (float(row.get(metric_key, 0) or 0) for row in metric_rows),
+                default=0.0,
+            )
+        return scales
+
+    def _performance_gradient_colour(outcome: str, value: float, maximum: float) -> str:
+        if value <= 0 or maximum <= 0:
+            return ""
+        ratio = max(0.0, min(1.0, float(value) / float(maximum)))
+        blend = 0.12 + (0.72 * ratio)
+        target = colour_targets[outcome]
+        rgb = tuple(round(255 * (1 - blend) + channel * blend) for channel in target)
+        return "#" + "".join(f"{channel:02x}" for channel in rgb)
+
+    def render_cells(
+        group: pd.DataFrame,
+        gradient_scales: dict | None = None,
+        apply_gradient: bool = True,
+    ) -> str:
+        metrics = _performance_metrics(group)
+        total = int(metrics["Applications"])
         cells = [
             f'<td class="perf-num perf-apps" data-sort="{total}">{total:,}</td>'
         ]
         for outcome in outcomes_order:
-            value = int(counts.get(outcome, 0) or 0)
-            share = (value / total * 100.0) if total else 0.0
+            value = int(metrics[outcome])
+            share = float(metrics[f"{outcome} %"])
             display = f"{value:,} <small>({share:.1f}%)</small>" if value else "-"
+            style = ""
+            if gradient_enabled and apply_gradient and gradient_scales is not None:
+                measure = float(value) if colour_mode == "Based on value" else share
+                shade = _performance_gradient_colour(
+                    outcome, measure, float(gradient_scales.get(outcome, 0) or 0)
+                )
+                if shade:
+                    style = f' style="background-color:{shade} !important;color:#172033;"'
             cells.append(
-                f'<td class="perf-num perf-outcome-{outcome_classes[outcome]}" data-sort="{value}">{display}</td>'
+                f'<td class="perf-num perf-outcome-{outcome_classes[outcome]}" data-sort="{value}" '
+                f'data-value="{value}" data-percent="{share:.4f}"{style}>{display}</td>'
             )
         return "".join(cells)
 
@@ -2961,6 +3005,23 @@ def render_compact_performance_table_html(
             f'<td colspan="6">{render_detail_panel(group)}</td></tr>'
         )
 
+    # Separate gradient scales at each drill-down level, matching the Monthly KPI table.
+    agent_metric_groups = [
+        visible[visible["_EntityKey"] == normalize_person_key(label)].copy()
+        for label in labels
+    ]
+    month_metric_groups = [
+        group.copy()
+        for _, group in visible.groupby(["_EntityKey", "_PerfMonthKey"], dropna=False, sort=False)
+    ] if not visible.empty else []
+    day_metric_groups = [
+        group.copy()
+        for _, group in visible.groupby(["_EntityKey", "_PerfMonthKey", "_PerfDayKey"], dropna=False, sort=False)
+    ] if not visible.empty else []
+    agent_gradient_scales = _performance_gradient_scales(agent_metric_groups)
+    month_gradient_scales = _performance_gradient_scales(month_metric_groups)
+    day_gradient_scales = _performance_gradient_scales(day_metric_groups)
+
     html = f"""
     <style>
       html, body {{ margin:0; padding:0; height:100%; overflow:hidden; background:#fff; }}
@@ -2979,10 +3040,10 @@ def render_compact_performance_table_html(
       table.perf-table tbody tr.perf-agent-row:hover td {{ background:#f7fafc; }}
       .perf-num {{ font-weight:680; }}
       .perf-num small {{ display:block; margin-top:2px; color:#64748b; font-size:.68rem; font-weight:650; }}
-      .perf-outcome-pending {{ background:#fff8e7 !important; }}
-      .perf-outcome-cancelled {{ background:#fff1f1 !important; }}
-      .perf-outcome-live {{ background:#effaf3 !important; }}
-      .perf-outcome-awaiting {{ background:#f3f6f9 !important; }}
+      .perf-outcome-pending {{ background:#fff8e7; }}
+      .perf-outcome-cancelled {{ background:#fff1f1; }}
+      .perf-outcome-live {{ background:#effaf3; }}
+      .perf-outcome-awaiting {{ background:#f3f6f9; }}
       .perf-agent-toggle,.perf-month-toggle {{ width:23px;height:23px;margin-right:7px;border:1px solid #d5deea;border-radius:7px;background:#fff;color:#34465e;font-size:14px;font-weight:850;line-height:19px;cursor:pointer;vertical-align:middle; }}
       .perf-agent-toggle:hover,.perf-month-toggle:hover {{ border-color:#83c8c0;background:#effdfa;color:#087f75; }}
       .perf-detail-toggle {{ margin:0 8px 0 0;padding:4px 8px;border:1px solid #dbe3ed;border-radius:7px;background:#fff;color:#5a6b80;font-size:10px;font-weight:800;cursor:pointer;vertical-align:middle; }}
@@ -3045,7 +3106,7 @@ def render_compact_performance_table_html(
             f'onclick="togglePerfAgent(\'{agent_id}\', this)" title="Show monthly breakdown">+</button>'
             f'<button type="button" class="perf-detail-toggle" aria-expanded="false" '
             f'onclick="togglePerfDetail(\'{agent_detail_id}\', this)" title="Show category and status details">Details</button>'
-            f'{escape(label)}</td>{render_cells(agent_group)}</tr>'
+            f'{escape(label)}</td>{render_cells(agent_group, agent_gradient_scales)}</tr>'
         )
         html += make_details_row(agent_detail_id, agent_group, parent_agent=agent_id)
 
@@ -3067,7 +3128,7 @@ def render_compact_performance_table_html(
                 f'onclick="togglePerfMonth(\'{month_id}\', this)" title="Show daily breakdown">+</button>'
                 f'<button type="button" class="perf-detail-toggle" aria-expanded="false" '
                 f'onclick="togglePerfDetail(\'{month_detail_id}\', this)" title="Show category and status details">Details</button>'
-                f'{escape(month_label)}</td>{render_cells(month_group)}</tr>'
+                f'{escape(month_label)}</td>{render_cells(month_group, month_gradient_scales)}</tr>'
             )
             html += make_details_row(
                 month_detail_id, month_group, parent_agent=agent_id, parent_month=month_id
@@ -3087,7 +3148,7 @@ def render_compact_performance_table_html(
                     f'<td><span class="perf-indent"></span>'
                     f'<button type="button" class="perf-detail-toggle" aria-expanded="false" '
                     f'onclick="togglePerfDetail(\'{day_detail_id}\', this)" title="Show category and status details">Details</button>'
-                    f'{escape(day_label)}</td>{render_cells(day_group)}</tr>'
+                    f'{escape(day_label)}</td>{render_cells(day_group, day_gradient_scales)}</tr>'
                 )
                 html += make_details_row(
                     day_detail_id, day_group, parent_agent=agent_id, parent_month=month_id
@@ -3099,7 +3160,7 @@ def render_compact_performance_table_html(
         f'<tr class="perf-total"><td>'
         f'<button type="button" class="perf-detail-toggle" aria-expanded="false" '
         f'onclick="togglePerfDetail(\'{total_detail_id}\', this)" title="Show category and status details">Details</button>'
-        f'Total</td>{render_cells(visible_total)}</tr>'
+        f'Total</td>{render_cells(visible_total, apply_gradient=False)}</tr>'
     )
     html += make_details_row(total_detail_id, visible_total)
     html += "</tbody></table></div>"
@@ -3749,14 +3810,14 @@ st.markdown("<div class='sparta-layout-divider'></div>", unsafe_allow_html=True)
 render_section_heading(
     "TRENDS & DRILL-DOWN",
     "Monthly KPI Breakdown",
-    "Expand any month to inspect daily performance. Use the year and agent filters to focus the view."
+    "Expand any month to inspect daily performance, or switch to the Sunburst for the full status hierarchy."
 )
 
 current_year = datetime.now().year
 years = list(range(2022, current_year + 1))
 monthly_table_view = st.radio(
     "Monthly breakdown view",
-    options=["Concise outcome view", "Full KPI breakdown", "Sunburst view"],
+    options=["Concise outcome view", "Sunburst view"],
     index=0,
     horizontal=True,
     key="monthly_kpi_table_view",
@@ -5071,9 +5132,6 @@ else:
         )
         with monthly_kpi_table_placeholder.container():
             components.html(compact_monthly_html, height=compact_monthly_height, scrolling=False)
-    elif monthly_table_view == "Full KPI breakdown":
-        with monthly_kpi_table_placeholder.container():
-            components.html(m_html, height=table_height, scrolling=False)
 
 # ==========================================================
 # PERFORMANCE TABLE SELECTOR
@@ -5092,13 +5150,7 @@ selected_performance_table = st.radio(
     index=0,
     horizontal=True,
 )
-performance_table_view = st.radio(
-    "Performance table format",
-    options=["Concise outcome view", "Full KPI breakdown"],
-    index=0,
-    horizontal=True,
-    key="performance_breakdown_table_view",
-)
+performance_table_view = "Concise outcome view"  # Detailed Full KPI performance tables removed.
 
 # Rate denominators are based on individual application rows so overlapping
 # pending states are never subtracted twice.
@@ -5127,8 +5179,18 @@ performance_source_df["_Conversion_Rate_Denominator"] = (
 # ADVISOR PERFORMANCE MATRIX (with per-advisor tooltips, totals row, sticky header & sorting)
 # Add PROJECTED LIVE and Projected Live % to advisor summary
 # ==========================================================
+sales_exec_colour_mode = "Based on value"
 if selected_performance_table == "👥 Sales Executive Performance Breakdown":
-    render_section_heading("SALES TEAM", "Sales Executive Performance", "Application activity, quality, welcome, provisioning, committed/live, and projected results by executive.")
+    render_section_heading("SALES TEAM", "Sales Executive Performance", "Application outcomes by executive, with expandable monthly, daily and status details.")
+    sales_exec_colour_mode = st.radio(
+        "Shade outcome cells",
+        options=["Based on value", "Based on %"],
+        index=0,
+        horizontal=True,
+        key="sales_exec_concise_colour_mode",
+        help="Darker shades indicate higher application counts or higher percentages. Agent, month and day levels use separate scales.",
+    )
+    st.caption("Lighter = lower · darker = higher. Each outcome has its own gradient.")
 
 if selected_performance_table == "👥 Sales Executive Performance Breakdown" and (
     not master_df.empty or not filtered_portal_df.empty
@@ -5824,6 +5886,7 @@ if selected_performance_table == "👥 Sales Executive Performance Breakdown" an
                 "advisor-compact-outcome-table",
                 legacy_portal_df=portal_perf_df,
                 legacy_portal_entity_column="_AdvisorKey",
+                colour_mode=sales_exec_colour_mode,
             )
             components.html(compact_perf_html, height=compact_perf_height, scrolling=False)
         else:
