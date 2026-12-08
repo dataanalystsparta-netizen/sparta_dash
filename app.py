@@ -3235,17 +3235,20 @@ def render_compact_monthly_table_html(
     table_id: str,
     legacy_monthly_concise_counts: dict | None = None,
     legacy_daily_concise_counts: dict | None = None,
+    agent_rows_by_period: dict | None = None,
     colour_mode: str = "Based on value",
 ) -> tuple[str, int]:
-    """Build the concise table with nested daily and category/status drill-downs.
+    """Build the concise table with nested daily, agent, and status drill-downs.
 
-    Month +/- buttons reveal daily rows. Each month/day row also has a Details
-    control that renders a category/status hierarchy. Category percentages are
+    Month +/- buttons reveal daily rows; the Agents button reveals agent-level
+    performance for that month. Month, day and agent rows each expose a Details
+    control that renders the category/status hierarchy. Category percentages are
     shares of the outcome; exact-status percentages are shares of their category.
     Outcome cells use a column-specific heatmap based on counts or application share.
     """
     legacy_monthly_concise_counts = legacy_monthly_concise_counts or {}
     legacy_daily_concise_counts = legacy_daily_concise_counts or {}
+    agent_rows_by_period = agent_rows_by_period or {}
     colour_mode = "Based on %" if str(colour_mode).strip().lower() in {"based on %", "based on percentage", "percentage", "%"} else "Based on value"
     outcome_names = ["Pending", "Cancelled", "Live", "Awaiting downstream"]
     colour_targets = {
@@ -3545,6 +3548,13 @@ def render_compact_monthly_table_html(
       table.compact-monthly-table tr.compact-total td {{ font-weight:850;background:#f1f5f9;border-top:2px solid #cbd5e1; }}
       .compact-month-toggle {{ width:24px;height:24px;margin-right:8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;font-size:15px;font-weight:800;line-height:20px;cursor:pointer;vertical-align:middle; }}
       .compact-month-toggle:hover {{ background:#eff6ff;border-color:#93c5fd; }}
+      .compact-agent-toggle {{ margin:0 7px 0 0;padding:4px 8px;border:1px solid #b9d9d4;border-radius:7px;background:#f0fdfa;color:#087f75;font-size:10px;font-weight:850;cursor:pointer;vertical-align:middle; }}
+      .compact-agent-toggle:hover {{ background:#dff7f2;border-color:#72beb4;color:#075e56; }}
+      table.compact-monthly-table tr.agent-row {{ display:none;background:#f1f8f7; }}
+      table.compact-monthly-table tr.agent-row.shown {{ display:table-row; }}
+      table.compact-monthly-table tr.agent-row td:first-child {{ padding-left:48px;font-size:.83rem;font-weight:750;color:#285b56; }}
+      .compact-agent-indent {{ display:inline-block;width:8px;height:14px;margin:0 8px 0 0;border-left:2px solid #9cc9c2;vertical-align:-2px; }}
+      table.compact-monthly-table tr.agent-breakdown-row > td {{ padding-left:68px;background:#f7fbfa; }}
       .compact-detail-toggle {{ margin:0 9px 0 0;padding:4px 9px;border:1px solid #d5deea;border-radius:7px;background:#fff;color:#475569;font-size:11px;font-weight:750;cursor:pointer;vertical-align:middle; }}
       .compact-detail-toggle:hover {{ background:#eef6ff;border-color:#93c5fd;color:#1d4ed8; }}
       .compact-day-indent {{ display:inline-block;width:7px;height:14px;margin:0 8px 0 6px;border-left:2px solid #cbd5e1;vertical-align:-2px; }}
@@ -3661,15 +3671,47 @@ def render_compact_monthly_table_html(
             f'<tr class="month-row" data-group="{group_id}">'
             f'<td><button type="button" class="compact-month-toggle" aria-expanded="false" '
             f'onclick="toggleCompactMonth(\'{group_id}\', this)" title="Show daily rows">+</button>'
+            f'<button type="button" class="compact-agent-toggle" aria-expanded="false" '
+            f'onclick="toggleCompactAgents(\'{group_id}\', this)" title="Show agent performance for this month">Agents</button>'
             f'<button type="button" class="compact-detail-toggle" aria-expanded="false" '
             f'onclick="toggleCompactBreakdown(\'{month_breakdown_id}\', this)" '
             f'title="Show category and status breakdown">Details</button>{escape(label)}</td>'
             f'{render_cells(month_group, month_legacy_counts, monthly_gradient_scales)}</tr>'
         )
         html += (
-            f'<tr id="{month_breakdown_id}" class="breakdown-row">'
+            f'<tr id="{month_breakdown_id}" class="breakdown-row" data-parent="{group_id}">'
             f'<td colspan="6">{render_breakdown_panel(month_group, month_legacy_counts)}</td></tr>'
         )
+
+        # Agent-level performance for the selected month. Each agent row uses
+        # the same outcome calculation, legacy Full KPI overrides, gradients,
+        # and category/status detail renderer as the monthly rows.
+        month_agent_rows = agent_rows_by_period.get(period_key, [])
+        month_agent_metric_rows = [
+            _outcome_metrics(item.get("group", pd.DataFrame()), item.get("legacy_counts"))
+            for item in month_agent_rows
+        ]
+        agent_gradient_scales = _build_gradient_scales(month_agent_metric_rows)
+        for agent_index, agent_item in enumerate(month_agent_rows):
+            agent_label = str(agent_item.get("label", "Unassigned") or "Unassigned")
+            agent_group = agent_item.get("group", pd.DataFrame())
+            agent_legacy_counts = agent_item.get("legacy_counts")
+            agent_id = f"compact-agent-{period_key}-{agent_index}"
+            agent_breakdown_id = f"compact-breakdown-{agent_id}"
+            html += (
+                f'<tr id="{agent_id}" class="agent-row" data-parent="{group_id}">'
+                f'<td><span class="compact-agent-indent"></span>'
+                f'<button type="button" class="compact-detail-toggle" aria-expanded="false" '
+                f'onclick="toggleCompactBreakdown(\'{agent_breakdown_id}\', this)" '
+                f'title="Show agent category and status breakdown">Details</button>'
+                f'{escape(agent_label)}</td>'
+                f'{render_cells(agent_group, agent_legacy_counts, agent_gradient_scales)}</tr>'
+            )
+            html += (
+                f'<tr id="{agent_breakdown_id}" class="breakdown-row agent-breakdown-row" '
+                f'data-parent="{group_id}" data-agent-parent="{agent_id}"><td colspan="6">'
+                f'{render_breakdown_panel(agent_group, agent_legacy_counts)}</td></tr>'
+            )
 
         for daily_row in daily_rows_by_period.get(period_key, []):
             day_key = int(daily_row.get("PERIOD_KEY", 0) or 0)
@@ -3714,6 +3756,27 @@ def render_compact_monthly_table_html(
               detailButton.setAttribute('aria-expanded', 'false');
               detailButton.textContent = 'Details';
               detailButton.title = 'Show category and status breakdown';
+            }}
+          }});
+        }}
+      }};
+
+      window.toggleCompactAgents = function(groupId, button) {{
+        const rows = Array.from(table.querySelectorAll('tr.agent-row[data-parent="' + groupId + '"]'));
+        const expand = button.getAttribute('aria-expanded') !== 'true';
+        rows.forEach(row => row.classList.toggle('shown', expand));
+        button.setAttribute('aria-expanded', expand ? 'true' : 'false');
+        button.textContent = expand ? 'Hide agents' : 'Agents';
+        button.title = expand ? 'Hide agent performance' : 'Show agent performance for this month';
+        if (!expand) {{
+          const detailRows = Array.from(table.querySelectorAll('tr.agent-breakdown-row[data-parent="' + groupId + '"]'));
+          detailRows.forEach(row => row.classList.remove('shown'));
+          rows.forEach(row => {{
+            const detailButton = row.querySelector('.compact-detail-toggle');
+            if (detailButton) {{
+              detailButton.setAttribute('aria-expanded', 'false');
+              detailButton.textContent = 'Details';
+              detailButton.title = 'Show agent category and status breakdown';
             }}
           }});
         }}
@@ -4579,6 +4642,99 @@ else:
         monthly_outcome_classified["_MonthKey"] = pd.Series(dtype=int)
         monthly_outcome_classified["_DayKey"] = pd.Series(dtype=object)
 
+    # Build per-month agent groups for the Monthly KPI "Agents" drill-down.
+    # Agent rows use the same monthly source filter (year + selected agent),
+    # exact Legacy Full KPI component builder, and CRM exclusive classifier.
+    monthly_agent_rows_by_period = {}
+    if not monthly_app_df.empty or not monthly_portal_df.empty:
+        _agent_app_source = monthly_app_df.reset_index(drop=True).copy()
+        _agent_app_source["_AgentLabel"] = (
+            _agent_app_source.get("Advisor", pd.Series("", index=_agent_app_source.index))
+            .fillna("").astype(str).str.strip().replace("", "Unassigned")
+        )
+        _agent_app_source["_AgentKey"] = _agent_app_source["_AgentLabel"].apply(normalize_person_key)
+        _agent_app_source["_MonthKey"] = [
+            _safe_period_month_key(value) for value in _agent_app_source["Period_Sort"]
+        ]
+        monthly_outcome_classified["_AgentLabel"] = _agent_app_source["_AgentLabel"].to_numpy()
+        monthly_outcome_classified["_AgentKey"] = _agent_app_source["_AgentKey"].to_numpy()
+
+        _agent_portal_source = monthly_portal_df.reset_index(drop=True).copy()
+        _agent_portal_source["_AgentLabel"] = (
+            _agent_portal_source.get("Advisor", pd.Series("", index=_agent_portal_source.index))
+            .fillna("").astype(str).str.strip().replace("", "Unassigned")
+        )
+        _agent_portal_source["_AgentKey"] = _agent_portal_source["_AgentLabel"].apply(normalize_person_key)
+        if "Period_Sort" in _agent_portal_source.columns:
+            _agent_portal_source["_MonthKey"] = [
+                _safe_period_month_key(value) for value in _agent_portal_source["Period_Sort"]
+            ]
+        else:
+            _agent_portal_source["_MonthKey"] = -1
+
+        for _agent_period in all_periods:
+            _agent_period_key = int(_agent_period.year) * 100 + int(_agent_period.month)
+            _month_app_agents = _agent_app_source[
+                _agent_app_source["_MonthKey"] == _agent_period_key
+            ]
+            _month_portal_agents = _agent_portal_source[
+                _agent_portal_source["_MonthKey"] == _agent_period_key
+            ]
+            _agent_keys = set(_month_app_agents["_AgentKey"].tolist()) | set(_month_portal_agents["_AgentKey"].tolist())
+            _agent_items = []
+            for _agent_key in _agent_keys:
+                _agent_app_rows = _month_app_agents[
+                    _month_app_agents["_AgentKey"] == _agent_key
+                ].copy()
+                _agent_portal_rows = _month_portal_agents[
+                    _month_portal_agents["_AgentKey"] == _agent_key
+                ].copy()
+                if not _agent_app_rows.empty:
+                    _agent_label = str(_agent_app_rows["_AgentLabel"].iloc[0])
+                elif not _agent_portal_rows.empty:
+                    _agent_label = str(_agent_portal_rows["_AgentLabel"].iloc[0])
+                else:
+                    _agent_label = "Unassigned"
+
+                _agent_classified = monthly_outcome_classified[
+                    (monthly_outcome_classified["_MonthKey"] == _agent_period_key)
+                    & (monthly_outcome_classified["_AgentKey"] == _agent_key)
+                ].copy()
+
+                _legacy_agent_app = _legacy_source_rows(_agent_app_rows)
+                _legacy_agent_portal = _legacy_source_rows(_agent_portal_rows)
+                _agent_legacy_counts = None
+                if not _legacy_agent_app.empty or not _legacy_agent_portal.empty:
+                    _agent_legacy_kpi = build_kpi_row(
+                        _agent_label,
+                        _legacy_agent_app,
+                        _legacy_agent_portal,
+                        _agent_period_key,
+                    )
+                    _agent_legacy_counts = _concise_components_from_full_kpi_row(
+                        _agent_legacy_kpi,
+                        _legacy_agent_app,
+                        _legacy_agent_portal,
+                    )
+
+                _agent_items.append({
+                    "label": _agent_label,
+                    "group": _agent_classified,
+                    "legacy_counts": _agent_legacy_counts,
+                })
+
+            # Highest application volume first, then agent name for stable ordering.
+            _agent_items.sort(
+                key=lambda item: (
+                    -int(get_sunburst_outcome_counts(item["group"], item["legacy_counts"]).get("Applications", 0)),
+                    str(item["label"]).casefold(),
+                )
+            )
+            monthly_agent_rows_by_period[_agent_period_key] = _agent_items
+    else:
+        monthly_outcome_classified["_AgentLabel"] = pd.Series(dtype=object)
+        monthly_outcome_classified["_AgentKey"] = pd.Series(dtype=object)
+
     # The monthly Concise view uses exact legacy-only Full KPI component counts
     # for Excel / Legacy, plus mutually exclusive application outcomes for CRM.
     # Full KPI stage counts may overlap; this is intentional when matching them.
@@ -5109,7 +5265,7 @@ else:
                 monthRows.forEach(monthRow => {{
                     tbody.appendChild(monthRow);
                     const groupId = monthRow.getAttribute('data-group');
-                    const children = Array.from(tbody.querySelectorAll('tr.daily-row[data-parent="' + groupId + '"]'));
+                    const children = Array.from(tbody.querySelectorAll('tr[data-parent="' + groupId + '"]'));
                     children.forEach(child => tbody.appendChild(child));
                 }});
 
@@ -5128,6 +5284,7 @@ else:
             table_id="monthly-kpi-compact-table",
             legacy_monthly_concise_counts=legacy_monthly_concise_counts,
             legacy_daily_concise_counts=legacy_daily_concise_counts,
+            agent_rows_by_period=monthly_agent_rows_by_period,
             colour_mode=concise_colour_mode,
         )
         with monthly_kpi_table_placeholder.container():
